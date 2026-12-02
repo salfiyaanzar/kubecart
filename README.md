@@ -1,61 +1,51 @@
 # KubeCart
 
-[![user-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/user-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/user-service.yml)
-[![product-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/product-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/product-service.yml)
-[![order-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/order-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/order-service.yml)
-[![api-gateway](https://github.com/salfiyaanzar/kubecart/actions/workflows/api-gateway.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/api-gateway.yml)
-[![infra](https://github.com/salfiyaanzar/kubecart/actions/workflows/infra.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/infra.yml)
-[![deploy-lint](https://github.com/salfiyaanzar/kubecart/actions/workflows/deploy-lint.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/deploy-lint.yml)
+A small e-commerce backend on Spring Boot, deployed to Amazon EKS with GitHub Actions, Terraform, Helm and Argo CD.
 
-KubeCart is a small e-commerce backend that I built to work through the whole path from a `git push` to a service running on Kubernetes in AWS.
+I built this to work through the whole path from a `git push` to a service running on Kubernetes. The app is kept simple, just users, products and orders behind a gateway, so most of the work is on the delivery side:
 
-The app itself is kept simple: three Spring Boot services for users, products and orders, with a gateway in front. Most of the work is in everything around them:
+- a CI pipeline per service: tests, SonarCloud, Docker build, Trivy scan, push to Amazon ECR
+- GitOps deploys: CI commits the new image tag, and Argo CD rolls it out
+- AWS infrastructure in Terraform, with CI signing in through OIDC instead of access keys
+- Prometheus and Grafana, with the dashboard and alerts kept in the repo
+- a Docker Compose setup to run it all locally
 
-- Each service has its own GitHub Actions pipeline. It runs the tests, checks a SonarCloud quality gate, builds a Docker image, scans it with Trivy and pushes it to Amazon ECR.
-- CI never deploys anything itself. It commits the new image tag to this repo, and Argo CD rolls it out to an EKS cluster.
-- Terraform sets up the VPC, the EKS cluster, the ECR repositories and the IAM role that CI uses. CI signs in to AWS through GitHub OIDC, so there are no access keys stored anywhere.
-- Prometheus and Grafana track request rate, latency, errors and restarts for each service, and the alerts live in the repo.
-- The whole thing also runs locally with Docker Compose.
+## How it fits together
 
-## Architecture
+### From commit to cluster
 
 ```mermaid
 flowchart LR
-    dev([Developer]) -->|push / pull request| repo[GitHub repository]
-    repo --> ci[GitHub Actions<br/>test, SonarCloud, Trivy]
-    ci -->|OIDC role, push image:short-sha| ecr[(Amazon ECR)]
-    ci -->|commit image.tag| values[Helm values in Git]
-    values -->|watched by| argo[Argo CD]
-    argo -->|sync Helm releases| eks
-
-    subgraph eks [Amazon EKS cluster]
-        nlb[Network Load Balancer] --> gw[api-gateway]
-        gw --> users[user-service]
-        gw --> products[product-service]
-        gw --> orders[order-service]
-        orders --> users
-        orders --> products
-        users --> pg[(PostgreSQL)]
-        products --> pg
-        orders --> pg
-        prom[Prometheus] -. scrapes .-> gw
-        prom --> grafana[Grafana]
-    end
-
-    ecr -->|image pull| eks
+    push([git push]) --> ci[GitHub Actions]
+    ci -->|image| ecr[(Amazon ECR)]
+    ci -->|new tag| values[Helm values]
+    values --> argo[Argo CD]
+    argo --> eks[EKS cluster]
+    ecr -.->|pull| eks
 ```
 
-Prometheus scrapes all four services. Only one of those arrows is drawn, to keep the diagram readable.
+### Inside the cluster
 
-## Stack
+```mermaid
+flowchart LR
+    client([Client]) --> nlb[Load balancer]
+    nlb --> gw[api-gateway]
+    gw --> users[user-service]
+    gw --> products[product-service]
+    gw --> orders[order-service]
+    users --> pg[(PostgreSQL)]
+    products --> pg
+    orders --> pg
+```
 
-- **Services:** Java 25, Spring Boot 4.2, Spring Cloud Gateway, Spring Data JPA, Flyway, PostgreSQL 18
-- **Testing:** JUnit, Mockito, MockMvc, JaCoCo, SonarCloud
-- **Containers:** multi-stage Dockerfiles, Docker Compose, Trivy
-- **CI:** GitHub Actions, Dependabot
-- **Infrastructure:** Terraform, AWS (VPC, EKS, ECR, IAM)
-- **Deployment:** Helm, Argo CD
-- **Monitoring:** Prometheus, Grafana, Alertmanager
+When an order is placed, order-service also calls user-service and product-service. Prometheus scrapes every service, and Grafana reads from Prometheus.
+
+## Built with
+
+- Java 25, Spring Boot 4.2, Spring Cloud Gateway, PostgreSQL, Flyway, JUnit
+- GitHub Actions, SonarCloud, Docker, Trivy
+- Terraform on AWS: VPC, EKS, ECR, IAM
+- Helm, Argo CD, Prometheus, Grafana
 
 ## Repo layout
 
@@ -157,6 +147,15 @@ curl -s -X POST localhost:8080/api/orders -H 'Content-Type: application/json' \
 `make test` runs the unit tests for every service. `make lint` runs the same Helm, kubeconform and Terraform checks as CI. It needs `helm`, `kubeconform`, `kubectl` and `terraform` installed.
 
 ## CI/CD
+
+| Pipeline | Status |
+| --- | --- |
+| user-service | [![user-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/user-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/user-service.yml) |
+| product-service | [![product-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/product-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/product-service.yml) |
+| order-service | [![order-service](https://github.com/salfiyaanzar/kubecart/actions/workflows/order-service.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/order-service.yml) |
+| api-gateway | [![api-gateway](https://github.com/salfiyaanzar/kubecart/actions/workflows/api-gateway.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/api-gateway.yml) |
+| Terraform | [![infra](https://github.com/salfiyaanzar/kubecart/actions/workflows/infra.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/infra.yml) |
+| Helm and Argo CD manifests | [![deploy-lint](https://github.com/salfiyaanzar/kubecart/actions/workflows/deploy-lint.yml/badge.svg)](https://github.com/salfiyaanzar/kubecart/actions/workflows/deploy-lint.yml) |
 
 Each service has a short workflow file, like [`user-service.yml`](.github/workflows/user-service.yml), that only runs when something in that service's folder changes. All four call the same shared pipeline, [`_service-pipeline.yml`](.github/workflows/_service-pipeline.yml):
 
