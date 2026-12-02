@@ -1,0 +1,16 @@
+project_id   = "kubecart-dev"
+region       = "us-central1"
+state_bucket = "kubecart-dev-tfstate"
+
+node_zones         = ["us-central1-a", "us-central1-b"]
+machine_type       = "e2-standard-2"
+min_nodes_per_zone = 1
+max_nodes_per_zone = 3
+spot_nodes         = true
+
+master_authorized_networks = [
+  {
+    cidr_block   = "203.0.113.10/32"
+    display_name = "my-workstation"
+  },
+]
