@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM eclipse-temurin:26.0.2.1_1-jdk-noble AS build
+FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS build
 WORKDIR /workspace
 COPY .mvn/ .mvn/
 COPY mvnw pom.xml ./
@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/root/.m2 ./mvnw -B -q package -DskipTests \
     && cp target/*.jar app.jar \
     && java -Djarmode=tools -jar app.jar extract --layers --destination extracted
 
-FROM eclipse-temurin:27-jre-alpine-3.24
+FROM eclipse-temurin:25.0.5.1_2-jre-alpine-3.24
 # Apply OS security fixes published after the base image was built.
 RUN apk upgrade --no-cache \
     && addgroup -S -g 10001 kubecart \
