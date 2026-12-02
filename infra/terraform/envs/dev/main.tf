@@ -56,6 +56,8 @@ module "gke" {
   max_nodes_per_zone         = var.max_nodes_per_zone
   spot                       = var.spot_nodes
   deletion_protection        = false
+
+  depends_on = [google_project_service.this]
 }
 
 module "github_oidc" {
