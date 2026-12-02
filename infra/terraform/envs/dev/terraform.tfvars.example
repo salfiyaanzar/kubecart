@@ -1,16 +1,15 @@
-project_id   = "kubecart-dev"
-region       = "us-central1"
-state_bucket = "kubecart-dev-tfstate"
+region       = "us-east-1"
+state_bucket = "kubecart-dev-tfstate-123456789012"
 
-node_zones         = ["us-central1-a", "us-central1-b"]
-machine_type       = "e2-standard-2"
-min_nodes_per_zone = 1
-max_nodes_per_zone = 3
-spot_nodes         = true
+kubernetes_version = "1.37"
+az_count           = 2
 
-master_authorized_networks = [
-  {
-    cidr_block   = "203.0.113.10/32"
-    display_name = "my-workstation"
-  },
-]
+capacity_type  = "SPOT"
+instance_types = ["m6i.large", "m6a.large", "m5.large", "m5a.large"]
+min_size       = 2
+desired_size   = 3
+max_size       = 5
+
+endpoint_public_access_cidrs = ["203.0.113.10/32"]
+
+admin_principal_arns = []

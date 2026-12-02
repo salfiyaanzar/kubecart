@@ -1,27 +1,25 @@
 output "cluster_name" {
-  description = "Name of the GKE cluster."
-  value       = module.gke.cluster_name
+  description = "Name of the EKS cluster."
+  value       = module.eks.cluster_name
 }
 
-output "get_credentials_command" {
+output "update_kubeconfig_command" {
   description = "Command that points kubectl at the cluster."
-  value       = "gcloud container clusters get-credentials ${module.gke.cluster_name} --region ${var.region} --project ${var.project_id}"
+  value       = "aws eks update-kubeconfig --name ${module.eks.cluster_name} --region ${var.region}"
 }
 
-output "artifact_registry_url" {
-  description = "Registry path the CI pipeline pushes images to."
-  value       = module.artifact_registry.repository_url
+output "ecr_repository_urls" {
+  description = "ECR repository of each service."
+  value       = module.ecr.repository_urls
 }
 
 output "github_actions_variables" {
   description = "Repository variables read by the GitHub Actions workflows."
   value = {
-    GCP_PROJECT_ID          = var.project_id
-    GCP_REGION              = var.region
-    GAR_REPOSITORY          = module.artifact_registry.repository_id
-    WIF_PROVIDER            = module.github_oidc.workload_identity_provider
-    WIF_SERVICE_ACCOUNT     = module.github_oidc.ci_service_account_email
-    TF_PLAN_SERVICE_ACCOUNT = module.github_oidc.plan_service_account_email
-    TF_STATE_BUCKET         = var.state_bucket
+    AWS_REGION            = var.region
+    AWS_ROLE_ARN          = module.github_oidc.ci_role_arn
+    ECR_REPOSITORY_PREFIX = module.ecr.namespace
+    TF_PLAN_ROLE_ARN      = module.github_oidc.terraform_plan_role_arn
+    TF_STATE_BUCKET       = var.state_bucket
   }
 }

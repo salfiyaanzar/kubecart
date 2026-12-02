@@ -1,89 +1,58 @@
-provider "google" {
-  project = var.project_id
-  region  = var.region
+provider "aws" {
+  region = var.region
 
-  default_labels = {
-    app         = "kubecart"
-    environment = "dev"
-    managed-by  = "terraform"
+  default_tags {
+    tags = {
+      Application = "kubecart"
+      Environment = "dev"
+      ManagedBy   = "terraform"
+    }
   }
 }
 
 locals {
-  name = "kubecart-dev"
-
-  required_apis = [
-    "artifactregistry.googleapis.com",
-    "compute.googleapis.com",
-    "container.googleapis.com",
-    "iam.googleapis.com",
-    "iamcredentials.googleapis.com",
-    "sts.googleapis.com",
-  ]
+  name     = "kubecart-dev"
+  services = ["user-service", "product-service", "order-service", "api-gateway"]
 }
 
-resource "google_project_service" "this" {
-  for_each = toset(local.required_apis)
+module "vpc" {
+  source = "../../modules/vpc"
 
-  service            = each.value
-  disable_on_destroy = false
+  name         = local.name
+  cluster_name = local.name
+  az_count     = var.az_count
 }
 
-module "network" {
-  source = "../../modules/network"
+module "eks" {
+  source = "../../modules/eks"
 
-  project_id = var.project_id
-  region     = var.region
-  name       = local.name
-
-  depends_on = [google_project_service.this]
+  name                         = local.name
+  kubernetes_version           = var.kubernetes_version
+  subnet_ids                   = module.vpc.private_subnet_ids
+  endpoint_public_access_cidrs = var.endpoint_public_access_cidrs
+  capacity_type                = var.capacity_type
+  instance_types               = var.instance_types
+  min_size                     = var.min_size
+  desired_size                 = var.desired_size
+  max_size                     = var.max_size
+  admin_principal_arns         = var.admin_principal_arns
 }
 
-module "gke" {
-  source = "../../modules/gke"
+module "ecr" {
+  source = "../../modules/ecr"
 
-  project_id                 = var.project_id
-  region                     = var.region
-  name                       = local.name
-  network                    = module.network.network_id
-  subnetwork                 = module.network.subnet_id
-  pods_range_name            = module.network.pods_range_name
-  services_range_name        = module.network.services_range_name
-  master_authorized_networks = var.master_authorized_networks
-  node_zones                 = var.node_zones
-  machine_type               = var.machine_type
-  min_nodes_per_zone         = var.min_nodes_per_zone
-  max_nodes_per_zone         = var.max_nodes_per_zone
-  spot                       = var.spot_nodes
-  deletion_protection        = false
+  namespace    = "kubecart"
+  repositories = local.services
 
-  depends_on = [google_project_service.this]
+  # Dev only: lets terraform destroy remove repositories that still hold images.
+  force_delete = true
 }
 
 module "github_oidc" {
   source = "../../modules/github-oidc"
 
-  project_id        = var.project_id
-  github_repository = var.github_repository
-  state_bucket      = var.state_bucket
-
-  depends_on = [google_project_service.this]
-}
-
-module "artifact_registry" {
-  source = "../../modules/artifact-registry"
-
-  project_id    = var.project_id
-  region        = var.region
-  repository_id = "kubecart"
-
-  reader_members = {
-    gke_nodes = "serviceAccount:${module.gke.node_service_account_email}"
-  }
-
-  writer_members = {
-    github_ci = "serviceAccount:${module.github_oidc.ci_service_account_email}"
-  }
-
-  depends_on = [google_project_service.this]
+  name_prefix          = "kubecart"
+  github_repository    = var.github_repository
+  create_oidc_provider = var.create_github_oidc_provider
+  ecr_repository_arns  = module.ecr.repository_arns
 }

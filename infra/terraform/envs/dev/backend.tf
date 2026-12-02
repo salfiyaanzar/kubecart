@@ -1,6 +1,8 @@
 terraform {
-  # Bucket names are global, so the bucket is passed at init time: -backend-config="bucket=<name>".
-  backend "gcs" {
-    prefix = "kubecart/dev"
+  # Bucket names are global, so bucket and region are passed at init time with -backend-config.
+  backend "s3" {
+    key          = "kubecart/dev/terraform.tfstate"
+    encrypt      = true
+    use_lockfile = true
   }
 }

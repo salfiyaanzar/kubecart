@@ -1,69 +1,115 @@
+data "aws_partition" "current" {}
+
 locals {
-  repository_principal  = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.repository/${var.github_repository}"
-  main_branch_principal = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github.name}/attribute.ref/refs/heads/main"
+  issuer            = "token.actions.githubusercontent.com"
+  oidc_provider_arn = var.create_oidc_provider ? aws_iam_openid_connect_provider.github[0].arn : data.aws_iam_openid_connect_provider.github[0].arn
 }
 
-resource "google_iam_workload_identity_pool" "github" {
-  project                   = var.project_id
-  workload_identity_pool_id = var.pool_id
-  display_name              = "GitHub Actions"
+resource "aws_iam_openid_connect_provider" "github" {
+  count = var.create_oidc_provider ? 1 : 0
+
+  url            = "https://${local.issuer}"
+  client_id_list = ["sts.amazonaws.com"]
 }
 
-resource "google_iam_workload_identity_pool_provider" "github" {
-  project                            = var.project_id
-  workload_identity_pool_id          = google_iam_workload_identity_pool.github.workload_identity_pool_id
-  workload_identity_pool_provider_id = var.provider_id
-  display_name                       = "GitHub OIDC"
+# An account can only hold one provider per issuer, so an existing one is reused instead.
+data "aws_iam_openid_connect_provider" "github" {
+  count = var.create_oidc_provider ? 0 : 1
 
-  attribute_mapping = {
-    "google.subject"       = "assertion.sub"
-    "attribute.repository" = "assertion.repository"
-    "attribute.ref"        = "assertion.ref"
+  url = "https://${local.issuer}"
+}
+
+data "aws_iam_policy_document" "ci_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    # Only workflows running on main can push images; pull requests never get registry access.
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:sub"
+      values   = ["repo:${var.github_repository}:ref:refs/heads/main"]
+    }
+  }
+}
+
+data "aws_iam_policy_document" "ci_push" {
+  statement {
+    sid       = "AuthenticateToEcr"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
   }
 
-  # Tokens minted for any other repository are rejected before IAM is consulted.
-  attribute_condition = "assertion.repository == \"${var.github_repository}\""
-
-  oidc {
-    issuer_uri = "https://token.actions.githubusercontent.com"
+  statement {
+    sid = "PushServiceImages"
+    actions = [
+      "ecr:BatchCheckLayerAvailability",
+      "ecr:BatchGetImage",
+      "ecr:CompleteLayerUpload",
+      "ecr:DescribeImages",
+      "ecr:GetDownloadUrlForLayer",
+      "ecr:InitiateLayerUpload",
+      "ecr:PutImage",
+      "ecr:UploadLayerPart",
+    ]
+    resources = var.ecr_repository_arns
   }
 }
 
-resource "google_service_account" "ci" {
-  project      = var.project_id
-  account_id   = var.ci_service_account_id
-  display_name = "GitHub Actions image publisher"
+resource "aws_iam_role" "ci" {
+  name                 = "${var.name_prefix}-ci"
+  description          = "Assumed by GitHub Actions on main to push images to ECR"
+  assume_role_policy   = data.aws_iam_policy_document.ci_trust.json
+  max_session_duration = 3600
 }
 
-# Only workflows running on main can push images; pull requests never get registry access.
-resource "google_service_account_iam_member" "ci" {
-  service_account_id = google_service_account.ci.name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = local.main_branch_principal
+resource "aws_iam_role_policy" "ci_push" {
+  name   = "push-images"
+  role   = aws_iam_role.ci.id
+  policy = data.aws_iam_policy_document.ci_push.json
 }
 
-resource "google_service_account" "terraform_plan" {
-  project      = var.project_id
-  account_id   = var.plan_service_account_id
-  display_name = "GitHub Actions Terraform plan (read only)"
+data "aws_iam_policy_document" "terraform_plan_trust" {
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [local.oidc_provider_arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.issuer}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringLike"
+      variable = "${local.issuer}:sub"
+      values   = ["repo:${var.github_repository}:*"]
+    }
+  }
 }
 
-resource "google_service_account_iam_member" "terraform_plan" {
-  service_account_id = google_service_account.terraform_plan.name
-  role               = "roles/iam.workloadIdentityUser"
-  member             = local.repository_principal
+resource "aws_iam_role" "terraform_plan" {
+  name                 = "${var.name_prefix}-tf-plan"
+  description          = "Assumed by GitHub Actions to run a read-only terraform plan"
+  assume_role_policy   = data.aws_iam_policy_document.terraform_plan_trust.json
+  max_session_duration = 3600
 }
 
-resource "google_project_iam_member" "terraform_plan" {
-  for_each = toset(["roles/viewer", "roles/iam.securityReviewer"])
-
-  project = var.project_id
-  role    = each.value
-  member  = "serviceAccount:${google_service_account.terraform_plan.email}"
-}
-
-resource "google_storage_bucket_iam_member" "terraform_plan_state" {
-  bucket = var.state_bucket
-  role   = "roles/storage.objectViewer"
-  member = "serviceAccount:${google_service_account.terraform_plan.email}"
+resource "aws_iam_role_policy_attachment" "terraform_plan" {
+  role       = aws_iam_role.terraform_plan.name
+  policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/ReadOnlyAccess"
 }
