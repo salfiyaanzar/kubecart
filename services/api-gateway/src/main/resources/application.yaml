@@ -5,6 +5,8 @@ spring:
     gateway:
       server:
         webflux:
+          # X-Forwarded-* headers are only sent for trusted peers; traffic arrives from private ranges.
+          trusted-proxies: '10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|127\.0\.0\.1'
           httpclient:
             connect-timeout: 2000
             response-timeout: 5s
