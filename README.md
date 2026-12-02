@@ -10,11 +10,11 @@
 KubeCart is a small e-commerce backend built to show a complete cloud delivery platform from commit to
 production. Four Spring Boot microservices (users, products, orders and an API gateway) each have their
 own GitHub Actions pipeline that runs the tests, enforces a SonarCloud quality gate, scans the container
-image with Trivy and publishes it to Google Artifact Registry. Deployment is GitOps: the pipeline commits
-the new image tag to this repository, and Argo CD rolls it out to a private GKE cluster with zero-downtime
-rolling updates, autoscaling and rollback to any earlier release. The cluster, network, registry and
-keyless CI access are provisioned with Terraform, and Prometheus and Grafana track latency, error rate and
-pod restarts for every service.
+image with Trivy and publishes it to Amazon ECR. Deployment is GitOps: the pipeline commits the new image
+tag to this repository, and Argo CD rolls it out to an Amazon EKS cluster with zero-downtime rolling
+updates, autoscaling and rollback to any earlier release. The VPC, cluster, registries and keyless CI
+access are provisioned with Terraform, and Prometheus and Grafana track latency, error rate and pod
+restarts for every service.
 
 **What it demonstrates**
 
@@ -22,10 +22,12 @@ pod restarts for every service.
   declarative HTTP clients with timeouts and RFC 9457 error responses.
 - **CI**: one reusable pipeline, path-filtered so only the changed service rebuilds:
   build and unit tests → SonarCloud quality gate → Docker build → Trivy scan → push → GitOps tag bump.
-- **Security**: keyless GCP authentication through Workload Identity Federation, least-privilege service
-  accounts and workflow permissions, non-root read-only containers, actions pinned to commit SHAs.
-- **Infrastructure as code**: Terraform modules for a VPC with Cloud NAT, a private regional GKE cluster,
-  Artifact Registry and the GitHub OIDC trust.
+- **Security**: keyless AWS access through GitHub OIDC and IAM roles (no access keys anywhere),
+  least-privilege roles and workflow permissions, non-root read-only containers, actions pinned to commit
+  SHAs.
+- **Infrastructure as code**: Terraform modules for a VPC with public and private subnets and a NAT
+  gateway, an EKS cluster with a managed node group and managed add-ons, ECR repositories and the GitHub
+  OIDC trust.
 - **Continuous delivery**: Argo CD app-of-apps with automated sync, prune and self-heal, driving one shared
   Helm chart (rolling updates, HPA, PodDisruptionBudget, probes, ServiceMonitor).
 - **Observability**: kube-prometheus-stack, a Grafana dashboard kept as code and PrometheusRule alerts.
@@ -36,13 +38,13 @@ pod restarts for every service.
 flowchart LR
     dev([Developer]) -->|push / pull request| repo[GitHub repository]
     repo --> ci[GitHub Actions<br/>test, SonarCloud, Trivy]
-    ci -->|push image:short-sha| gar[(Artifact Registry)]
+    ci -->|OIDC role, push image:short-sha| ecr[(Amazon ECR)]
     ci -->|commit image.tag| values[Helm values in Git]
     values -->|watched by| argo[Argo CD]
-    argo -->|sync Helm releases| gke
+    argo -->|sync Helm releases| eks
 
-    subgraph gke [GKE cluster]
-        lb[LoadBalancer] --> gw[api-gateway]
+    subgraph eks [Amazon EKS cluster]
+        nlb[Network Load Balancer] --> gw[api-gateway]
         gw --> users[user-service]
         gw --> products[product-service]
         gw --> orders[order-service]
@@ -55,7 +57,7 @@ flowchart LR
         prom --> grafana[Grafana]
     end
 
-    gar -->|image pull| gke
+    ecr -->|image pull| eks
 ```
 
 Prometheus scrapes every service through a ServiceMonitor; the diagram shows one edge to keep it readable.
@@ -67,8 +69,8 @@ Prometheus scrapes every service through a ServiceMonitor; the diagram shows one
 | Services | Java 25, Spring Boot 4.2, Spring Cloud 2026.0 (Gateway on WebFlux), Spring Data JPA, Flyway, PostgreSQL 18 |
 | Tests and quality | JUnit Jupiter 6 (the JUnit 5 programming model), Mockito, `@WebMvcTest` with MockMvc, JaCoCo, SonarCloud |
 | Containers | Multi-stage Dockerfiles (Temurin JDK build, Temurin JRE Alpine runtime, non-root), Docker Compose |
-| CI | GitHub Actions reusable workflow, Trivy, Workload Identity Federation, Dependabot |
-| Infrastructure | Terraform 1.17, Google provider 8.12, GKE, VPC with Cloud NAT, Artifact Registry |
+| CI | GitHub Actions reusable workflow, Trivy, GitHub OIDC with IAM roles, Dependabot |
+| Infrastructure | Terraform 1.17, AWS provider 6.74, Amazon EKS 1.37, VPC with NAT gateway, Amazon ECR |
 | Delivery | Helm 4, Argo CD 3.6 (app-of-apps) |
 | Observability | Micrometer, Prometheus, Grafana, kube-prometheus-stack, Alertmanager |
 
@@ -87,8 +89,8 @@ kubecart/
 │   ├── argocd/                   root app (app-of-apps) and one Application per component
 │   └── platform/                 in-cluster Postgres, kube-prometheus-stack values, dashboard, alerts
 ├── infra/terraform/
-│   ├── modules/                  network, gke, artifact-registry, github-oidc
-│   └── envs/dev/                 wires the modules together with a GCS state backend
+│   ├── modules/                  vpc, eks, ecr, github-oidc
+│   └── envs/dev/                 wires the modules together with an S3 state backend
 ├── monitoring/                   Prometheus and Grafana provisioning for Docker Compose
 ├── scripts/                      smoke test and manifest validation
 ├── .github/workflows/            per-service callers, the reusable pipeline, infra and deploy lint
@@ -130,16 +132,16 @@ pipeline itself) change. It passes the service name to the reusable
 | 2. Quality gate | `quality-gate` | SonarCloud analysis of the classes and coverage from stage 1; the run fails if the quality gate fails |
 | 3. Docker build | `image` | Multi-stage BuildKit build with layers cached in the GitHub Actions cache |
 | 4. Trivy scan | `image` | Fails on CRITICAL or HIGH vulnerabilities that have a fix available |
-| 5. Push | `image` | `main` only: authenticates to GCP through Workload Identity Federation and pushes `<region>-docker.pkg.dev/<project>/kubecart/<service>:<short-sha>` |
+| 5. Push | `image` | `main` only: assumes an IAM role through GitHub OIDC (no access keys) and pushes `<account>.dkr.ecr.<region>.amazonaws.com/kubecart/<service>:<short-sha>`; a rerun for an already pushed commit reuses that image |
 | 6. Release | `release` | Writes the new tag to `deploy/helm/values/<service>.yaml` and commits it as `github-actions[bot]`, rebasing and retrying when another service pushed at the same moment |
 
 - Every job declares its own minimal permissions. Only `image` can request an OIDC token, only `release`
-  can write to the repository, and on the GCP side only workflows running on `main` may impersonate the
-  image-publishing service account.
+  can write to the repository, and on the AWS side the push role's trust policy only accepts tokens issued
+  to workflows running on `main`. That role can push to the four KubeCart repositories and nothing else.
 - Concurrency groups cancel superseded pull request runs but never cancel a run on `main` that is already
   in progress, so two releases of the same service never overlap.
 - The pipeline degrades gracefully before the cloud side exists. Without `SONAR_TOKEN` the quality gate is
-  skipped, and without the GCP variables the image is still built and scanned but not pushed. The
+  skipped, and without the AWS variables the image is still built and scanned but not pushed. The
   repository shows green checks from its first push.
 - Actions are pinned to commit SHAs; Dependabot keeps them, the Maven dependencies, base images and the
   Terraform provider up to date.
@@ -148,17 +150,18 @@ Two more workflows guard the rest of the repository:
 
 - [`infra.yml`](.github/workflows/infra.yml) runs `terraform fmt -check`, `init -backend=false` and
   `validate` on every change under `infra/`. On pull requests it also runs `terraform plan` with a
-  dedicated read-only service account and writes the plan to the job summary.
+  read-only IAM role and the same inputs as `apply` (from the `TF_DEV_TFVARS` variable), and writes the
+  plan to the job summary.
 - [`deploy-lint.yml`](.github/workflows/deploy-lint.yml) runs `helm lint --strict` and `helm template`
   for every values file, renders the kustomizations, and validates everything with kubeconform against
-  Kubernetes 1.35 and the CRD schemas for ServiceMonitor, PrometheusRule and Argo CD Application. The chart
+  Kubernetes 1.37 and the CRD schemas for ServiceMonitor, PrometheusRule and Argo CD Application. The chart
   ships a `values.schema.json`, so a typo in a values file fails the lint.
 
 ## GitOps and rollback
 
 ```
 merge to main
-  → CI pushes user-service:3f9c2ab to Artifact Registry
+  → CI pushes kubecart/user-service:3f9c2ab to Amazon ECR
   → CI commits  image.tag: "3f9c2ab"  to deploy/helm/values/user-service.yaml
   → Argo CD sees the commit and upgrades the user-service Helm release
   → Kubernetes rolls the Deployment one pod at a time
@@ -174,7 +177,7 @@ changes are reverted and removed manifests are deleted from the cluster.
 **Zero-downtime updates.** Deployments use `RollingUpdate` with `maxSurge: 1` and `maxUnavailable: 0`: a
 new pod must pass its readiness probe, which includes the database connection, before an old pod is
 removed. A `preStop` sleep and Spring's graceful shutdown let in-flight requests finish, and a
-PodDisruptionBudget keeps a pod running through node drains and GKE upgrades.
+PodDisruptionBudget keeps a pod running through node drains and node group upgrades.
 
 **Autoscaling.** Each service has a CPU-based HorizontalPodAutoscaler with limits from its values file. The
 Deployment leaves `replicas` unset whenever the HPA is enabled, so Argo CD and the HPA never fight over it.
@@ -183,7 +186,7 @@ Deployment leaves `replicas` unset whenever the HPA is enabled, so Argo CD and t
 
 1. **Git (preferred).** `git revert <bump commit>` and push. Argo CD deploys the previous tag and Git stays
    the source of truth. Any earlier release works the same way: tags are immutable commit SHAs, and the
-   registry cleanup policy only removes untagged images.
+   ECR lifecycle policy only expires untagged images.
 2. **Argo CD history (emergencies).** Automated sync would undo a manual rollback at once, and the root app
    would restore the child app's sync policy, so pause both first:
 
@@ -210,7 +213,7 @@ make down    # stops everything and deletes the database volume
 ```
 
 Compose runs one PostgreSQL container (its init script creates `userdb`, `productdb` and `orderdb`), the
-four services, Prometheus and Grafana. Only the gateway is published on the host.
+four services, Prometheus and Grafana. Only the gateway, Prometheus and Grafana are published on the host.
 
 | URL | What |
 | --- | --- |
@@ -251,50 +254,65 @@ make lint    # helm lint, kubeconform and terraform fmt/validate, as CI runs the
 
 `make lint` needs `helm`, `kubeconform`, `kubectl` and `terraform` on the path.
 
-## Deploy to GCP
+## Deploy to AWS
 
-You need `gcloud`, `terraform` (1.14 or newer), `kubectl`, `gh` and optionally the `argocd` CLI, plus a GCP
-project with billing enabled. The repository must be public for Argo CD to read it without credentials.
+You need the AWS CLI v2 signed in to an identity that can create IAM roles, `terraform` (1.14 or newer),
+`kubectl`, `gh`, `jq` and optionally the `argocd` CLI. The repository must be public for Argo CD to read it
+without credentials. Run every command below from the repository root.
 
 **1. Create the Terraform state bucket**
 
 ```bash
-export PROJECT_ID=<your-project-id>
-export REGION=us-central1
-export STATE_BUCKET="${PROJECT_ID}-tfstate"
+export AWS_REGION=us-east-1
+export STATE_BUCKET="kubecart-dev-tfstate-$(aws sts get-caller-identity --query Account --output text)"
 
-gcloud auth login
-gcloud auth application-default login
-gcloud config set project "$PROJECT_ID"
-
-gcloud storage buckets create "gs://${STATE_BUCKET}" --location="$REGION" --uniform-bucket-level-access
-gcloud storage buckets update "gs://${STATE_BUCKET}" --versioning
+aws s3api create-bucket --bucket "$STATE_BUCKET" --region "$AWS_REGION"
+aws s3api put-bucket-versioning --bucket "$STATE_BUCKET" --versioning-configuration Status=Enabled
 ```
+
+Outside `us-east-1`, add `--create-bucket-configuration LocationConstraint="$AWS_REGION"` to the first
+command. State locking uses an S3 lock file, so no DynamoDB table is needed.
 
 **2. Provision the platform with Terraform**
 
 ```bash
-cd infra/terraform/envs/dev
-cp terraform.tfvars.example terraform.tfvars    # set project_id, state_bucket, zones and your IP range
-terraform init -backend-config="bucket=${STATE_BUCKET}"
-terraform plan -out=tfplan
-terraform apply tfplan
+cp infra/terraform/envs/dev/terraform.tfvars.example infra/terraform/envs/dev/terraform.tfvars
+# edit terraform.tfvars: set state_bucket, region and the CIDR allowed to reach the Kubernetes API
+
+terraform -chdir=infra/terraform/envs/dev init \
+  -backend-config="bucket=${STATE_BUCKET}" -backend-config="region=${AWS_REGION}"
+terraform -chdir=infra/terraform/envs/dev plan -out=dev.tfplan
+terraform -chdir=infra/terraform/envs/dev apply dev.tfplan
 ```
 
-This enables the required APIs and creates the VPC, subnet (with pod and service ranges), Cloud Router and
-NAT, the private regional GKE cluster and its autoscaling node pool, the Artifact Registry repository, the
-Workload Identity pool and provider restricted to `salfiyaanzar/kubecart`, and two service accounts: one
-that may only push images, and a read-only one for `terraform plan` in CI.
+This creates:
+
+- a VPC across two availability zones with public and private subnets, an internet gateway, one NAT
+  gateway and a free S3 gateway endpoint for image layer pulls;
+- an EKS 1.37 cluster whose API is reachable privately and from the CIDRs you allow, with managed add-ons
+  (VPC CNI, kube-proxy, CoreDNS, the Pod Identity agent, and the EBS CSI driver with a default
+  StorageClass) and a managed node group of Spot instances in the private subnets;
+- four ECR repositories with immutable tags and scan on push;
+- the GitHub OIDC provider and two IAM roles restricted to `salfiyaanzar/kubecart`: `kubecart-ci`, which
+  only `main` can assume and which can only push to the four repositories, and `kubecart-tf-plan`, a
+  read-only role for `terraform plan` in CI.
+
+If the AWS account already has a GitHub OIDC provider, set `create_github_oidc_provider = false` and the
+existing one is reused.
 
 **3. Configure GitHub**
 
-Terraform outputs every repository variable the workflows read:
+Terraform outputs the repository variables the workflows read, and the plan job reuses your tfvars:
 
 ```bash
-terraform output -json github_actions_variables \
+terraform -chdir=infra/terraform/envs/dev output -json github_actions_variables \
   | jq -r 'to_entries[] | "\(.key) \(.value)"' \
   | while read -r name value; do gh variable set "$name" --body "$value" --repo salfiyaanzar/kubecart; done
+
+gh variable set TF_DEV_TFVARS --repo salfiyaanzar/kubecart < infra/terraform/envs/dev/terraform.tfvars
 ```
+
+Repository variables are not secret, so keep credentials out of `terraform.tfvars`.
 
 For the quality gate, create a SonarCloud organization, import the repository, add one project per service
 with the key `<organization>_kubecart-<service>`, and turn off Automatic Analysis. Then:
@@ -306,9 +324,8 @@ gh secret set SONAR_TOKEN --repo salfiyaanzar/kubecart
 
 | Name | Type | Used by |
 | --- | --- | --- |
-| `GCP_PROJECT_ID`, `GCP_REGION`, `GAR_REPOSITORY` | variable | image name and registry |
-| `WIF_PROVIDER`, `WIF_SERVICE_ACCOUNT` | variable | keyless login for pushing images |
-| `TF_STATE_BUCKET`, `TF_PLAN_SERVICE_ACCOUNT` | variable | `terraform plan` on pull requests |
+| `AWS_REGION`, `AWS_ROLE_ARN`, `ECR_REPOSITORY_PREFIX` | variable | pushing images to ECR |
+| `TF_STATE_BUCKET`, `TF_PLAN_ROLE_ARN`, `TF_DEV_TFVARS` | variable | `terraform plan` on pull requests |
 | `SONAR_ORGANIZATION` | variable | SonarCloud analysis |
 | `SONAR_TOKEN` | secret | SonarCloud analysis |
 
@@ -317,7 +334,7 @@ If `main` is protected, allow `github-actions[bot]` to push the tag bump commits
 **4. Install Argo CD and bootstrap the cluster**
 
 ```bash
-$(terraform output -raw get_credentials_command)
+$(terraform -chdir=infra/terraform/envs/dev output -raw update_kubeconfig_command)
 
 kubectl create namespace argocd
 kubectl apply -n argocd --server-side --force-conflicts \
@@ -342,8 +359,8 @@ committed. The Argo CD UI is available through
 
 **5. Ship the first release**
 
-The values files start with a placeholder tag, so the service pods wait for images until CI publishes them.
-Push to `main` or start each pipeline by hand:
+The values files start with a placeholder registry and tag, so the service pods wait for images until CI
+publishes them. Push to `main` or start each pipeline by hand:
 
 ```bash
 for service in user-service product-service order-service api-gateway; do
@@ -351,12 +368,12 @@ for service in user-service product-service order-service api-gateway; do
 done
 ```
 
-Each run pushes an image and commits its tag, and Argo CD rolls it out. Then run the smoke test against the
-load balancer:
+Each run pushes an image and commits its repository and tag, and Argo CD rolls it out. Once the Network
+Load Balancer's DNS name resolves, run the smoke test against it:
 
 ```bash
-GATEWAY_IP=$(kubectl -n kubecart get service api-gateway -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-GATEWAY_URL="http://${GATEWAY_IP}" ./scripts/smoke-test.sh
+GATEWAY_HOST=$(kubectl -n kubecart get service api-gateway -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+GATEWAY_URL="http://${GATEWAY_HOST}" ./scripts/smoke-test.sh
 ```
 
 ## Monitoring
@@ -383,56 +400,63 @@ Alerts live in [`prometheus-rules.yaml`](deploy/platform/monitoring/prometheus-r
 | `KubeCartHighLatency` | a service's p95 latency stays above 1 second for 10 minutes |
 | `KubeCartPodCrashLooping` | a container in `kubecart` has been in CrashLoopBackOff for 5 minutes |
 
-The stack's default Kubernetes rules are kept, except the control plane ones, because GKE manages the
-control plane.
+The stack's default Kubernetes rules are kept, except those for control plane components that EKS doesn't
+expose.
 
 ## Cost notes
 
 This is a demo environment, so the defaults lean towards low cost:
 
-- The node pool uses Spot VMs and the example `tfvars` limits it to two zones with one node each, scaling
-  up to three per zone under load.
-- PostgreSQL runs as a single StatefulSet with a small persistent disk instead of a managed database.
-- Google Managed Prometheus is switched off because kube-prometheus-stack already collects the metrics.
-- Artifact Registry deletes untagged images after seven days, always keeping the 30 most recent versions.
+- The managed node group runs Spot instances across several interchangeable instance types.
+- One NAT gateway serves both availability zones, and an S3 gateway endpoint keeps image layer downloads
+  off it.
+- PostgreSQL runs as a single StatefulSet with a small EBS volume instead of a managed database.
+- The cluster uses the standard support policy, so it is upgraded rather than billed for extended support.
+- ECR expires untagged images after seven days.
 
-The main ongoing costs are the GKE cluster management fee, the nodes, the load balancer for the gateway,
-Cloud NAT and the persistent disks for Postgres and Prometheus. Check the GCP pricing calculator for current
-prices, and tear the environment down when you are not using it.
+The main ongoing costs are the EKS control plane fee, the EC2 nodes, the NAT gateway (hourly and per GB
+processed), the Network Load Balancer, and the EBS volumes for Postgres and Prometheus. Check the AWS
+Pricing Calculator for current prices, and tear the environment down when you are not using it.
 
 ## Teardown
 
-Delete the Kubernetes resources first: the load balancer and persistent disks are created by Kubernetes,
-not Terraform, and would outlive the cluster.
+Delete the Kubernetes resources first. The load balancer and EBS volumes are created by Kubernetes, not
+Terraform: they would outlive the cluster, and the load balancer's network interfaces would block deleting
+the subnets.
 
 ```bash
 kubectl delete -f deploy/argocd/root-app.yaml    # Argo CD removes every app and its resources
 kubectl -n kubecart delete pvc --all              # StatefulSet volumes are retained by default
 kubectl -n monitoring delete pvc --all
+kubectl -n kubecart get service api-gateway       # wait until this returns NotFound
 
-cd infra/terraform/envs/dev
-terraform destroy
-
-gcloud storage rm --recursive "gs://${STATE_BUCKET}"
+terraform -chdir=infra/terraform/envs/dev destroy
 ```
 
-Workload Identity pools are soft-deleted for 30 days. To recreate the environment sooner, undelete the pool
-or choose a different `pool_id`.
+Finally, empty the state bucket, including old object versions since it is versioned, and delete it, for
+example from the S3 console.
 
 ## Limitations and next steps
 
 The in-cluster PostgreSQL is a single replica without backups and is only meant for the demo. The
-production path is **Cloud SQL for PostgreSQL** with a private IP, automated backups and high availability,
-reached from the pods through Workload Identity and IAM database authentication.
+production path is **Amazon RDS for PostgreSQL** with Multi-AZ, automated backups and IAM database
+authentication, with the pods getting their database role through EKS Pod Identity.
+
+The node group runs a fixed number of nodes (`desired_size`). The HPAs scale pods within that capacity;
+adding Karpenter or Cluster Autoscaler would let nodes follow them.
 
 Other improvements, roughly in order:
 
-- Store secrets in Secret Manager and sync them with External Secrets Operator instead of `kubectl create secret`.
-- Put the gateway behind the Gateway API with a Google-managed TLS certificate and Cloud Armor.
+- Store secrets in AWS Secrets Manager and sync them with External Secrets Operator instead of
+  `kubectl create secret`.
+- Install the AWS Load Balancer Controller and put the gateway behind an ALB with an ACM certificate and
+  AWS WAF.
+- Run one NAT gateway per availability zone in production, so losing a zone doesn't cut egress.
 - Add staging and production environments and promote releases between them through pull requests.
 - Use Argo Rollouts for canary releases analysed against the same Prometheus metrics.
-- Make stock reservations durable with an outbox or saga; today a reserve call that times out after
-  product-service has committed leaves that stock reserved.
+- Make order creation idempotent with an idempotency key, and stock reservations durable with an outbox or
+  saga. Today a client that retries after a gateway timeout can create a second order, and a reserve call
+  that times out after product-service has committed leaves that stock reserved.
 - Add Testcontainers integration tests and contract tests between order-service and its dependencies.
 - Add OpenTelemetry tracing across the gateway and services, and route Alertmanager to Slack or PagerDuty.
 
