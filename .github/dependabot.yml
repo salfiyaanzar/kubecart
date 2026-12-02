@@ -1,0 +1,39 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: maven
+    directories:
+      - /services/user-service
+      - /services/product-service
+      - /services/order-service
+      - /services/api-gateway
+    schedule:
+      interval: monthly
+    groups:
+      maven:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /services/user-service
+      - /services/product-service
+      - /services/order-service
+      - /services/api-gateway
+    schedule:
+      interval: monthly
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directory: /infra/terraform/envs/dev
+    schedule:
+      interval: monthly
