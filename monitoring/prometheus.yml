@@ -1,0 +1,13 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: kubecart
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - api-gateway:8081
+          - user-service:8081
+          - product-service:8081
+          - order-service:8081
