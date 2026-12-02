@@ -1,0 +1,59 @@
+name: deploy-lint
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/**
+      - scripts/validate-manifests.sh
+      - .github/workflows/deploy-lint.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - deploy/**
+      - scripts/validate-manifests.sh
+      - .github/workflows/deploy-lint.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  HELM_VERSION: v4.3.2
+  KUBECONFORM_VERSION: v0.8.0
+
+jobs:
+  lint:
+    name: Helm lint and kubeconform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+
+      - name: Install kubeconform
+        run: |
+          base="https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "${base}/kubeconform-linux-amd64.tar.gz"
+          curl -fsSLO "${base}/CHECKSUMS"
+          grep ' kubeconform-linux-amd64.tar.gz$' CHECKSUMS | sha256sum --check --strict
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf kubeconform-linux-amd64.tar.gz -C "$HOME/.local/bin" kubeconform
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Validate charts and manifests
+        run: ./scripts/validate-manifests.sh
