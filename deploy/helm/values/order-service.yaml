@@ -1,0 +1,19 @@
+image:
+  repository: us-central1-docker.pkg.dev/kubecart-dev/kubecart/order-service
+  tag: "0.1.0"
+
+env:
+  DB_URL: jdbc:postgresql://postgres:5432/orderdb
+  USER_SERVICE_URL: http://user-service
+  PRODUCT_SERVICE_URL: http://product-service
+
+existingSecret: postgres-credentials
+secretEnv:
+  DB_USERNAME: username
+  DB_PASSWORD: password
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70

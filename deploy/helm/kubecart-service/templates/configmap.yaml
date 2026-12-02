@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "kubecart-service.fullname" . }}
+  labels:
+    {{- include "kubecart-service.labels" . | nindent 4 }}
+data:
+  SERVER_PORT: {{ .Values.ports.http | quote }}
+  MANAGEMENT_PORT: {{ .Values.ports.management | quote }}
+  {{- range $name, $value := .Values.env }}
+  {{ $name }}: {{ $value | quote }}
+  {{- end }}

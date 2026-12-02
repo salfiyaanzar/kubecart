@@ -1,0 +1,17 @@
+image:
+  repository: us-central1-docker.pkg.dev/kubecart-dev/kubecart/product-service
+  tag: "0.1.0"
+
+env:
+  DB_URL: jdbc:postgresql://postgres:5432/productdb
+
+existingSecret: postgres-credentials
+secretEnv:
+  DB_USERNAME: username
+  DB_PASSWORD: password
+
+autoscaling:
+  enabled: true
+  minReplicas: 2
+  maxReplicas: 5
+  targetCPUUtilizationPercentage: 70
