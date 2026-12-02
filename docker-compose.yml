@@ -105,6 +105,7 @@ services:
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
     volumes:
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/platform/monitoring/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
 

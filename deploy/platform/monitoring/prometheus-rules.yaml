@@ -1,0 +1,44 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: kubecart-alerts
+  labels:
+    app.kubernetes.io/part-of: kubecart
+spec:
+  groups:
+    - name: kubecart.services
+      rules:
+        - alert: KubeCartHighErrorRate
+          expr: |
+            sum by (application) (rate(http_server_requests_seconds_count{namespace="kubecart", uri!~"/actuator.*", status=~"5.."}[5m]))
+              /
+            sum by (application) (rate(http_server_requests_seconds_count{namespace="kubecart", uri!~"/actuator.*"}[5m]))
+              > 0.05
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.application }} is failing more than 5% of requests"
+            description: "{{ $labels.application }} answered {{ $value | humanizePercentage }} of requests with a 5xx status over the last 5 minutes."
+
+        - alert: KubeCartHighLatency
+          expr: |
+            histogram_quantile(0.95,
+              sum by (application, le) (rate(http_server_requests_seconds_bucket{namespace="kubecart", uri!~"/actuator.*"}[5m]))
+            ) > 1
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "{{ $labels.application }} p95 latency is above 1s"
+            description: "p95 latency for {{ $labels.application }} has been {{ $value | humanizeDuration }} for 10 minutes."
+
+        - alert: KubeCartPodCrashLooping
+          expr: |
+            max_over_time(kube_pod_container_status_waiting_reason{namespace="kubecart", reason="CrashLoopBackOff"}[5m]) >= 1
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "{{ $labels.pod }} is crash looping"
+            description: "Container {{ $labels.container }} in pod {{ $labels.pod }} has been in CrashLoopBackOff for at least 5 minutes."
