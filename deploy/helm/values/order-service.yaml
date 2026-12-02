@@ -1,5 +1,5 @@
 image:
-  repository: us-central1-docker.pkg.dev/kubecart-dev/kubecart/order-service
+  repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/kubecart/order-service
   tag: "0.1.0"
 
 env:

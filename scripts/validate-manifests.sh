@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 chart=deploy/helm/kubecart-service
-kubernetes_version="${KUBERNETES_VERSION:-1.35.0}"
+kubernetes_version="${KUBERNETES_VERSION:-1.37.0}"
 crd_schemas='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
 kubeconform_args=(
   -strict

@@ -1,7 +1,7 @@
 crds:
   enabled: true
 
-# GKE runs the control plane, so its components can't be scraped or alerted on from inside the cluster.
+# EKS keeps etcd, the scheduler and the controller manager out of reach, and kube-proxy only serves metrics on localhost.
 defaultRules:
   rules:
     etcd: false
