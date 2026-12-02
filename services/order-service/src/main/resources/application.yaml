@@ -5,6 +5,9 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/orderdb}
     username: ${DB_USERNAME:kubecart}
     password: ${DB_PASSWORD:kubecart}
+    hikari:
+      # Each replica holds its own pool, so the total must stay under Postgres max_connections at full scale.
+      maximum-pool-size: ${DB_POOL_SIZE:5}
   jpa:
     open-in-view: false
     hibernate:
