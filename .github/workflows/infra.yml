@@ -60,38 +60,48 @@ jobs:
     if: >-
       github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
-      && vars.GCP_PROJECT_ID != ''
+      && vars.AWS_REGION != ''
       && vars.TF_STATE_BUCKET != ''
-      && vars.WIF_PROVIDER != ''
-      && vars.TF_PLAN_SERVICE_ACCOUNT != ''
+      && vars.TF_PLAN_ROLE_ARN != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
     env:
-      TF_VAR_project_id: ${{ vars.GCP_PROJECT_ID }}
-      TF_VAR_region: ${{ vars.GCP_REGION || 'us-central1' }}
+      TF_VAR_region: ${{ vars.AWS_REGION }}
       TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.TF_PLAN_SERVICE_ACCOUNT }}
+          role-to-assume: ${{ vars.TF_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: kubecart-terraform-plan-${{ github.run_id }}
 
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
 
-      - name: Initialise with the GCS backend
-        run: terraform -chdir="$WORKDIR" init -backend-config="bucket=${TF_VAR_state_bucket}"
+      # terraform.tfvars is gitignored, so the same inputs that apply uses are kept in a repository variable.
+      - name: Write tfvars
+        env:
+          TFVARS: ${{ vars.TF_DEV_TFVARS }}
+        run: |
+          if [[ -n "$TFVARS" ]]; then
+            printf '%s\n' "$TFVARS" > "${WORKDIR}/ci.auto.tfvars"
+          else
+            echo "::warning title=Plan uses defaults::Set the TF_DEV_TFVARS variable so the plan matches what apply uses."
+          fi
 
-      # The plan identity is read-only, so it plans without taking the state lock.
+      - name: Initialise with the S3 backend
+        run: terraform -chdir="$WORKDIR" init -backend-config="bucket=${TF_VAR_state_bucket}" -backend-config="region=${TF_VAR_region}"
+
+      # The plan role is read-only, so it plans without taking the state lock.
       - name: Plan
         run: |
           terraform -chdir="$WORKDIR" plan -lock=false -no-color | tee plan.txt
