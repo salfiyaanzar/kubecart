@@ -192,7 +192,8 @@ jobs:
   release:
     name: Bump Helm image tag
     needs: image
-    if: needs.image.outputs.pushed == 'true'
+    # A skipped quality gate upstream would otherwise skip this job too, even after a successful push.
+    if: ${{ !failure() && !cancelled() && needs.image.outputs.pushed == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
