@@ -23,4 +23,5 @@ USER 10001:10001
 ENV SERVER_PORT=8080 \
     MANAGEMENT_PORT=8081
 EXPOSE 8080 8081
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "--enable-native-access=ALL-UNNAMED", "-jar", "app.jar"]
+# The heap gets half the container memory; metaspace, thread stacks and native buffers need the rest.
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=50", "-XX:+ExitOnOutOfMemoryError", "--enable-native-access=ALL-UNNAMED", "-jar", "app.jar"]
